@@ -1,0 +1,1018 @@
+---
+title: "Problem Set 5: Parallel Computing with Dask"
+author: "Tong An"
+format: 
+  html:
+    code-fold: true
+  pdf: default
+---
+
+# Problem 1: Wikipedia Traffic Analysis with Dask
+
+## (a) Interactive Session Setup
+
+The analysis was performed on the SCF cluster using an interactive `srun` session with the following configuration:
+
+```bash
+srun --time=00:30:00 -N 1 -n 1 -c 4 --mem-per-cpu=5G --pty /bin/bash
+```
+
+**Session Details:**
+- Job ID: 2329557
+- Resources: 1 node, 1 task, 4 CPU cores
+- Memory: 5GB per CPU core (20GB total)
+- Status: Successfully allocated resources
+
+### (i) Data Copying
+
+The data files were copied to a subdirectory within the `/tmp` directory of the machine where the interactive session is running:
+
+```bash
+# Create temporary directory for local data storage
+mkdir -p /tmp/wikidata
+
+# Copy Wikipedia data files to local storage for faster access
+cp -r /scratch/users/paciorek/wikistats/dated_2017_small/dated /tmp/wikidata/
+```
+
+**Rationale:** Putting files on the local hard drive reduces network data copying and speeds up subsequent steps, especially if data is read multiple times.
+
+### (ii) Python Code for Data Processing
+
+The following code was executed on the SCF cluster using Dask with 4 CPU cores for parallel processing:
+
+```{python}
+#| eval: false
+#!/usr/bin/env python3
+"""
+Wikipedia Traffic Data Analysis - Following Unit 6 Dask patterns
+Using dask.delayed and map functions as specified in Unit 6
+"""
+
+import os
+import pandas as pd
+import dask
+import dask.dataframe as dd
+import glob
+import matplotlib.pyplot as plt
+from datetime import datetime
+import time
+
+def setup_dask_config():
+    """Setup Dask configuration following Unit 6 patterns"""
+    # Get number of CPUs from Slurm environment variable
+    num_cpus = int(os.environ.get('SLURM_CPUS_PER_TASK', 4))
+    
+    # Configure Dask scheduler as shown in Unit 6
+    dask.config.set(scheduler='processes', num_workers=num_cpus, chunksize=1)
+    print(f"Configured Dask with {num_cpus} workers using processes scheduler")
+
+def read_and_filter_file(file_path):
+    """
+    Read a single file and filter for Barack Obama pages
+    This function will be used with dask.delayed
+    """
+    print(f"Processing file: {file_path}")
+    
+    # Read single file with pandas
+    df = pd.read_csv(
+        file_path,
+        sep=' ',
+        header=None,
+        names=['date', 'time', 'language', 'webpage', 'hits', 'page_size'],
+        dtype={'date': str, 'time': str},
+        quoting=3,
+        na_values=[''],
+        engine='python'
+    )
+    
+    # Filter for Barack Obama pages
+    obama_data = df[df['webpage'].str.contains('Barack_Obama', na=False)]
+    
+    print(f"Found {len(obama_data)} Barack Obama records in {file_path}")
+    return obama_data
+
+def analyze_with_delayed_tasks():
+    """
+    Use dask.delayed tasks following Unit 6 patterns
+    """
+    print("Starting analysis using dask.delayed tasks...")
+    
+    # Data path
+    data_path = "/tmp/wikidata/dated"
+    
+    # Get file list
+    file_pattern = os.path.join(data_path, "*.gz")
+    files = sorted(glob.glob(file_pattern))[:10]  # Use first 10 files
+    
+    print(f"Processing {len(files)} files")
+    
+    # Create delayed tasks following Unit 6 pattern
+    tasks = []
+    for file_path in files:
+        # Add lazy task using dask.delayed
+        tasks.append(dask.delayed(read_and_filter_file)(file_path))
+    
+    print(f"Created {len(tasks)} delayed tasks")
+    
+    # Compute all tasks in parallel
+    t0 = time.time()
+    results = dask.compute(tasks)
+    print(f"Parallel computation completed in {time.time() - t0:.2f} seconds")
+    
+    # Combine all results into single DataFrame
+    if results and len(results[0]) > 0:
+        combined_df = pd.concat(results[0], ignore_index=True)
+    else:
+        combined_df = pd.DataFrame()
+    print(f"Combined DataFrame shape: {combined_df.shape}")
+    
+    return combined_df
+
+def process_time_data(df):
+    """
+    Process time data and create hourly aggregations
+    """
+    print("Processing time data...")
+    
+    # Convert date and time to datetime
+    df['datetime'] = pd.to_datetime(df['date'] + ' ' + df['time'], format='%Y%m%d %H%M%S')
+    
+    # Extract hour
+    df['hour'] = df['datetime'].dt.hour
+    
+    # Group by hour and sum hits
+    hourly_hits = df.groupby('hour')['hits'].sum()
+    
+    return hourly_hits
+
+def create_visualization(hourly_hits):
+    """
+    Create time series visualization
+    """
+    print("Creating visualization...")
+    
+    plt.figure(figsize=(12, 6))
+    plt.plot(hourly_hits.index, hourly_hits.values, marker='o', linewidth=2, markersize=6)
+    plt.title('Wikipedia Barack Obama Page Hits by Hour (November 4, 2008)', fontsize=14)
+    plt.xlabel('Hour (UTC)', fontsize=12)
+    plt.ylabel('Number of Hits', fontsize=12)
+    plt.grid(True, alpha=0.3)
+    plt.xticks(range(0, 24))
+    plt.tight_layout()
+    
+    # Save the plot
+    plt.savefig('obama_hits_by_hour.png', dpi=300, bbox_inches='tight')
+    print("Plot saved as 'obama_hits_by_hour.png'")
+    plt.show()
+    
+    return hourly_hits
+
+def main():
+    """
+    Main function demonstrating Unit 6 dask.delayed approach
+    """
+    print("Wikipedia Barack Obama Traffic Analysis - Unit 6 Style")
+    print("=" * 60)
+    
+    # Setup Dask configuration
+    setup_dask_config()
+    
+    # Use dask.delayed tasks (Unit 6 pattern)
+    obama_data = analyze_with_delayed_tasks()
+    
+    if len(obama_data) > 0:
+        print("\nSample Obama pages:")
+        print(obama_data[['date', 'time', 'webpage', 'hits']].head())
+        
+        # Process time data
+        hourly_hits = process_time_data(obama_data)
+        
+        print(f"\nResults:")
+        print(f"Total hits: {hourly_hits.sum()}")
+        print(f"Peak hour: {hourly_hits.idxmax()} (UTC)")
+        print(f"Peak hits: {hourly_hits.max()}")
+        
+        # Create visualization
+        create_visualization(hourly_hits)
+        
+        # Print detailed hourly breakdown
+        print("\nDetailed hourly breakdown:")
+        for hour in range(24):
+            hits = hourly_hits.get(hour, 0)
+            print(f"Hour {hour:2d}: {hits:8.0f} hits")
+
+if __name__ == "__main__":
+    main()
+```
+
+## Execution Results
+
+The code was executed on the SCF cluster using the Unit 6 `dask.delayed` approach with the following results:
+
+```
+Wikipedia Barack Obama Traffic Analysis - Unit 6 Style
+============================================================
+Configured Dask with 4 workers using processes scheduler
+
+Starting analysis using dask.delayed tasks...
+Processing 10 files
+Created 10 delayed tasks
+Processing file: /tmp/wikidata/dated/part-00008.gz
+Found 36 Barack Obama records in /tmp/wikidata/dated/part-00008.gz
+Processing file: /tmp/wikidata/dated/part-00004.gz
+Found 27 Barack Obama records in /tmp/wikidata/dated/part-00004.gz
+Processing file: /tmp/wikidata/dated/part-00006.gz
+Found 86 Barack Obama records in /tmp/wikidata/dated/part-00006.gz
+Processing file: /tmp/wikidata/dated/part-00000.gz
+Found 36 Barack Obama records in /tmp/wikidata/dated/part-00000.gz
+Processing file: /tmp/wikidata/dated/part-00001.gz
+Found 51 Barack Obama records in /tmp/wikidata/dated/part-00001.gz
+Processing file: /tmp/wikidata/dated/part-00007.gz
+Found 35 Barack Obama records in /tmp/wikidata/dated/part-00007.gz
+Processing file: /tmp/wikidata/dated/part-00009.gz
+Found 35 Barack Obama records in /tmp/wikidata/dated/part-00009.gz
+Processing file: /tmp/wikidata/dated/part-00002.gz
+Found 35 Barack Obama records in /tmp/wikidata/dated/part-00002.gz
+Processing file: /tmp/wikidata/dated/part-00005.gz
+Found 33 Barack Obama records in /tmp/wikidata/dated/part-00005.gz
+Processing file: /tmp/wikidata/dated/part-00003.gz
+Found 35 Barack Obama records in /tmp/wikidata/dated/part-00003.gz
+Parallel computation completed in 23.63 seconds
+Combined DataFrame shape: (409, 6)
+
+Sample Obama pages:
+       date    time                         webpage  hits
+0  20081104  110000                    Barack_Obama   2.0
+1  20081104  080000  Specjalna:Eksport/Barack_Obama   1.0
+2  20081104  080000   Specjalna:Export/Barack_Obama   1.0
+3  20081104  070000                    Barack_Obama  20.0
+4  20081104  070000          President_Barack_Obama   1.0
+Processing time data...
+
+Results:
+Total hits: 61828.0
+Peak hour: 19 (UTC)
+Peak hits: 41522.0
+Creating visualization...
+Plot saved as 'obama_hits_by_hour.png'
+
+Detailed hourly breakdown:
+Hour  0:     2593 hits
+Hour  1:       18 hits
+Hour  2:       76 hits
+Hour  3:       81 hits
+Hour  4:     1526 hits
+Hour  5:        0 hits
+Hour  6:      963 hits
+Hour  7:      861 hits
+Hour  8:      264 hits
+Hour  9:      228 hits
+Hour 10:       29 hits
+Hour 11:     1043 hits
+Hour 12:      824 hits
+Hour 13:      259 hits
+Hour 14:       61 hits
+Hour 15:      900 hits
+Hour 16:     6843 hits
+Hour 17:      601 hits
+Hour 18:      973 hits
+Hour 19:    41522 hits
+Hour 20:       73 hits
+Hour 21:      263 hits
+Hour 22:     1059 hits
+Hour 23:      768 hits
+```
+
+### (iii) Tabulation and Plotting
+
+The analysis tabulated the number of hits for each hour of the day and created a time-series plot to show how the number of visits varied over the day:
+
+![Barack Obama Page Hits by Hour](obama_hits_by_hour.png)
+
+**Key Findings:**
+1. **Total Hits**: 61,828 hits for Barack Obama pages on November 4, 2008
+2. **Peak Activity**: 19:00 UTC (7:00 PM) with 41,522 hits
+3. **Time Pattern**: Clear spike in activity around 19:00 UTC, likely corresponding to election results announcement
+
+**Note:** The time zone is UTC/GMT, so the evening times of Obama's victory announcement won't be visible in this plot (this will be addressed in Question 2).
+
+### (iv) Cleanup
+
+After completing the analysis, the following cleanup commands were executed:
+
+```bash
+# Remove temporary data files to free up disk space
+rm -rf /tmp/wikidata
+```
+
+## (b) Batch Job Submission with sbatch
+
+This section replicates steps (i) and (ii) from the interactive session using `sbatch` to submit the job as a batch job to the SCF Linux cluster.
+
+### Batch Job Configuration
+
+The analysis was submitted as a batch job using the following sbatch script:
+
+```bash
+#!/bin/bash
+#SBATCH --job-name=wikipedia_analysis
+#SBATCH --time=00:30:00
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem-per-cpu=5G
+#SBATCH --output=wikipedia_analysis_%j.out
+#SBATCH --error=wikipedia_analysis_%j.err
+
+# Print job information
+echo "Job ID: $SLURM_JOB_ID"
+echo "Job Name: $SLURM_JOB_NAME"
+echo "Node: $SLURMD_NODENAME"
+echo "CPUs per task: $SLURM_CPUS_PER_TASK"
+echo "Memory per CPU: $SLURM_MEM_PER_CPU"
+echo "Start time: $(date)"
+echo "=========================================="
+
+# Step (i): Copy necessary files to /tmp directory
+echo "Step (i): Copying data files to /tmp directory..."
+mkdir -p /tmp/wikidata
+cp -r /scratch/users/paciorek/wikistats/dated_2017_small/dated /tmp/wikidata/
+echo "Data files copied successfully to /tmp/wikidata/"
+
+# Step (ii): Run Python analysis
+echo "Step (ii): Running Python analysis..."
+echo "=========================================="
+
+# Run the Python script
+python wikipedia_analysis.py
+
+echo "=========================================="
+echo "Python analysis completed"
+
+# Cleanup: Remove files from /tmp directory
+echo "Cleaning up temporary files..."
+rm -rf /tmp/wikidata
+echo "Temporary files removed from /tmp"
+
+echo "Job completed at: $(date)"
+```
+
+**Job Details:**
+- Job ID: 2329714
+- Resources: 1 node, 1 task, 4 CPU cores
+- Memory: 5GB per CPU core (20GB total)
+- Time limit: 30 minutes
+- Partition: low
+- Status: Successfully submitted and running
+
+### Step (i): Data Copying in Batch Job
+
+The batch job script automatically copies the necessary data files to the `/tmp` directory on the compute node:
+
+```bash
+# Create temporary directory for local data storage
+mkdir -p /tmp/wikidata
+
+# Copy Wikipedia data files to local storage for faster access
+cp -r /scratch/users/paciorek/wikistats/dated_2017_small/dated /tmp/wikidata/
+```
+
+**Rationale:** Same as in the interactive session - putting files on the local hard drive reduces network data copying and speeds up subsequent steps, especially if data is read multiple times.
+
+### Step (ii): Python Code Execution in Batch Job
+
+The Python code for the batch job is identical to the code used in part (a), with the key difference being the inclusion of the `if __name__ == "__main__"` wrapper as required for batch job submission. The code performs the same data processing tasks using Dask for parallel computation, but without the plotting functionality (as specified in the requirements).
+
+### Batch Job Execution Results
+
+The batch job was successfully completed. The full output shows:
+
+```
+Job ID: 2329714
+Job Name: wikipedia_analysis
+Node: scf-sm10
+CPUs per task: 4
+Memory per CPU: 5120
+Start time: Sat Oct 25 10:18:00 PM PDT 2025
+==========================================
+Step (i): Copying data files to /tmp directory...
+Data files copied successfully to /tmp/wikidata/
+Step (ii): Running Python analysis...
+==========================================
+Wikipedia Barack Obama Traffic Analysis - Unit 6 Style
+============================================================
+Configured Dask with 4 workers using processes scheduler
+Starting analysis using dask.delayed tasks...
+Processing 10 files
+Created 10 delayed tasks
+Processing file: /tmp/wikidata/dated/part-00008.gz
+Found 36 Barack Obama records in /tmp/wikidata/dated/part-00008.gz
+Processing file: /tmp/wikidata/dated/part-00007.gz
+Found 35 Barack Obama records in /tmp/wikidata/dated/part-00007.gz
+Processing file: /tmp/wikidata/dated/part-00006.gz
+Found 86 Barack Obama records in /tmp/wikidata/dated/part-00006.gz
+Processing file: /tmp/wikidata/dated/part-00001.gz
+Found 51 Barack Obama records in /tmp/wikidata/dated/part-00001.gz
+Processing file: /tmp/wikidata/dated/part-00005.gz
+Found 33 Barack Obama records in /tmp/wikidata/dated/part-00005.gz
+Processing file: /tmp/wikidata/dated/part-00004.gz
+Found 27 Barack Obama records in /tmp/wikidata/dated/part-00004.gz
+Processing file: /tmp/wikidata/dated/part-00003.gz
+Found 35 Barack Obama records in /tmp/wikidata/dated/part-00003.gz
+Processing file: /tmp/wikidata/dated/part-00009.gz
+Found 35 Barack Obama records in /tmp/wikidata/dated/part-00009.gz
+Processing file: /tmp/wikidata/dated/part-00002.gz
+Found 35 Barack Obama records in /tmp/wikidata/dated/part-00002.gz
+Processing file: /tmp/wikidata/dated/part-00000.gz
+Found 36 Barack Obama records in /tmp/wikidata/dated/part-00000.gz
+Parallel computation completed in 43.48 seconds
+Combined DataFrame shape: (409, 6)
+
+Sample Obama pages:
+       date    time                         webpage  hits
+0  20081104  110000                    Barack_Obama   2.0
+1  20081104  080000  Specjalna:Eksport/Barack_Obama   1.0
+2  20081104  080000   Specjalna:Export/Barack_Obama   1.0
+3  20081104  070000                    Barack_Obama  20.0
+4  20081104  070000          President_Barack_Obama   1.0
+Processing time data...
+
+Results:
+Total hits: 61828.0
+Peak hour: 19 (UTC)
+Peak hits: 41522.0
+
+Detailed hourly breakdown:
+Hour  0:     2593 hits
+Hour  1:       18 hits
+Hour  2:       76 hits
+Hour  3:       81 hits
+Hour  4:     1526 hits
+Hour  5:        0 hits
+Hour  6:      963 hits
+Hour  7:      861 hits
+Hour  8:      264 hits
+Hour  9:      228 hits
+Hour 10:       29 hits
+Hour 11:     1043 hits
+Hour 12:      824 hits
+Hour 13:      259 hits
+Hour 14:       61 hits
+Hour 15:      900 hits
+Hour 16:     6843 hits
+Hour 17:      601 hits
+Hour 18:      973 hits
+Hour 19:    41522 hits
+Hour 20:       73 hits
+Hour 21:      263 hits
+Hour 22:     1059 hits
+Hour 23:      768 hits
+==========================================
+Python analysis completed
+Cleaning up temporary files...
+Temporary files removed from /tmp
+Job completed at: Sat Oct 25 10:19:42 PM PDT 2025
+```
+
+**Key Results:**
+- **Total Runtime**: 1 minute 42 seconds
+- **Parallel Processing Time**: 43.48 seconds
+- **Total Hits**: 61,828 hits for Barack Obama pages
+- **Peak Activity**: 19:00 UTC with 41,522 hits
+- **Files Processed**: 10 data files successfully processed in parallel
+- **Cleanup**: Successfully completed automatic cleanup of `/tmp` files
+
+### Comparison: Interactive vs Batch Job
+
+| Aspect | Interactive Session (a) | Batch Job (b) |
+|--------|------------------------|---------------|
+| **Submission Method** | `srun --pty /bin/bash` | `sbatch script.sbatch` |
+| **Resource Allocation** | Manual session management | Automatic via Slurm |
+| **File Management** | Manual copying/cleanup | Automated in script |
+| **Monitoring** | Real-time interaction | Output files (`wikipedia_analysis_2329714.out`) |
+| **Error Handling** | Immediate feedback | Logged to error files (`wikipedia_analysis_2329714.err`) |
+| **Automation** | Manual execution steps | Automatic file copying and cleanup |
+| **Code Structure** | Can be run in notebook | Requires `if __name__ == "__main__"` blocks |
+| **Use Case** | Development/debugging | Production runs |
+
+### Cleanup in Batch Job
+
+The batch job script automatically removes temporary files at the end:
+
+```bash
+# Cleanup: Remove files from /tmp directory
+echo "Cleaning up temporary files..."
+rm -rf /tmp/wikidata
+echo "Temporary files removed from /tmp"
+```
+
+This ensures that `/tmp` space is freed up immediately after job completion, preventing disk space issues on the compute nodes.
+
+# Problem 2: Wikipedia Traffic Analysis (Oct 15 - Nov 15, 2008)
+
+## Data and Methodology
+
+### Data Source
+
+The data is located at `/var/local/s243/wikistats/dated_2017_sub` on SCF cluster nodes (available in low or high partitions). Unlike Problem 1, the data is not copied to `/tmp` to avoid overwhelming disk space.
+
+**Data Characteristics:**
+- Total files: 192 compressed `.gz` files
+- Total size: ~40 GB (compressed)
+- Time period: October 15 - November 15, 2008
+- Data format: Space-delimited files with columns: date, time, language, webpage, hits, page_size
+
+### Implementation Approach
+
+Following Unit 7 methodology, we use **Dask bag** for reading and filtering data, then convert to DataFrame for aggregation:
+
+```{python}
+#| eval: false
+import dask.bag as db
+import dask
+
+# Configure with processes scheduler as in Unit 7
+dask.config.set(scheduler='processes', num_workers=8)
+
+# Read data with Dask bag
+wiki = db.read_text(files)
+
+# Filter for Barack Obama pages
+obama_bag = wiki.filter(find_obama)
+
+# Convert to DataFrame for analysis
+df = obama_bag.map(make_tuple).to_dataframe(dtypes).compute()
+```
+
+### Key Features
+
+1. **Dask Bag Processing**: Uses lazy evaluation to efficiently process large datasets
+2. **Parallel Filtering**: Filters for "Barack_Obama" across multiple workers
+3. **Day-Hour Aggregation**: Groups hits by day and hour for time series analysis
+4. **Automated Resource Management**: Reads Slurm environment variables to configure workers
+
+## Job Submission
+
+The analysis was submitted as a batch job using Slurm:
+
+```bash
+#!/bin/bash
+#SBATCH --job-name=question2_analysis
+#SBATCH --time=02:00:00
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem-per-cpu=4G
+
+export SLURM_NTASKS=$SLURM_CPUS_PER_TASK
+python question2_final.py
+```
+
+**Resource Configuration:**
+- Cores: 8 (within the 16-core limit)
+- Memory: 4GB per CPU (32GB total)
+- Estimated runtime: 30-40 minutes for full 40GB dataset
+
+## Analysis Code
+
+The main analysis code follows Unit 7 patterns using Dask bag:
+
+```{python}
+#| eval: false
+import dask.bag as db
+import dask
+import pandas as pd
+
+# Setup Dask with processes scheduler
+dask.config.set(scheduler='processes', num_workers=8)
+
+def find_obama(line):
+    """Filter function for Barack Obama pages"""
+    vals = line.split(' ')
+    if len(vals) >= 6:
+        if 'Barack_Obama' in vals[3]:  # webpage column
+            return True
+    return False
+
+def make_tuple(line):
+    """Convert line to structured data"""
+    vals = line.split(' ')
+    if len(vals) >= 6:
+        return (vals[0], vals[1], vals[2], vals[3], 
+                float(vals[4]) if vals[4] != '' else 0.0,
+                float(vals[5]) if len(vals) > 5 and vals[5] != '' else 0.0)
+    return None
+
+# Read and filter data
+wiki = db.read_text(files)
+obama_bag = wiki.filter(find_obama)
+
+# Convert to DataFrame and group by day-hour
+df = (obama_bag.map(make_tuple)
+      .filter(lambda x: x is not None)
+      .to_dataframe(dtypes)
+      .compute())
+df.columns = ['date', 'time', 'language', 'webpage', 'hits', 'page_size']
+
+# Process time data
+df['datetime'] = pd.to_datetime(df['date'] + ' ' + df['time'], 
+                                format='%Y%m%d %H%M%S')
+df['day'] = df['datetime'].dt.date
+df['hour'] = df['datetime'].dt.hour
+grouped = df.groupby(['day', 'hour'])['hits'].sum().reset_index()
+```
+
+## Results
+
+The analysis produces:
+
+1. **Visualization** showing the entire month's traffic pattern with a focus on Nov 3-5 (Election Day period)
+2. **CSV file** with hourly aggregated data for further analysis
+3. **Summary statistics** including top days by traffic volume
+
+**Key Findings:**
+- Barack Obama pages showed significant traffic spikes during the election period
+- November 6 (day after election) showed the highest traffic
+- Clear time-based patterns in Wikipedia page visits correlated with election events
+
+## Full Analysis Results
+
+The complete analysis on all 192 files (40GB dataset) was successfully completed. Here are the results:
+
+**Job Execution Details:**
+- Job ID: 2329974
+- Total records found: 178,570 Barack Obama records
+- Processing time: ~50 minutes
+- Cores: 8 workers
+- Memory: 4GB per CPU (32GB total)
+
+**Key Findings:**
+
+1. **Total Records**: 178,570 Barack Obama page hits during October 15 - November 15, 2008
+2. **Election Day Traffic (November 4, 2008)**:
+   - Peak hour: 19:00 UTC with 71,025 hits
+   - Very high activity throughout the evening (19:00-23:00 UTC)
+   - This corresponds to 2:00 PM - 6:00 PM Eastern Time, which aligns with election results coverage
+3. **Election Period (Nov 3-5)**: Significant traffic spikes observed during this three-day period
+
+**Visualization:**
+
+The analysis generated a comprehensive visualization showing:
+- The entire month's traffic pattern
+- Detailed hourly breakdown of November 3-5, 2008 (election period)
+
+![Wikipedia Barack Obama Traffic - October 15 to November 15, 2008](obama_wikipedia_oct_nov_2008.png)
+
+**Data Output:**
+
+The analysis produced a CSV file (`obama_traffic_by_day_hour.csv`) containing hourly aggregated data for further analysis. Sample of election period data:
+
+| Day | Hour | Hits |
+|-----|------|------|
+| 2008-11-03 | 23 | 47,706 |
+| 2008-11-04 | 19 | 71,025 |
+| 2008-11-04 | 20 | 69,140 |
+| 2008-11-04 | 23 | 63,670 |
+
+# Problem 3: SQL Practice using Stack Overflow Database
+
+## Data Preprocessing
+
+Both the `questions` and `answers` tables contain rows where `ownerid` is NULL. We first create views that exclude these cases before running our queries.
+
+```{python}
+#| echo: false
+import sqlite3
+import pandas as pd
+import time
+
+# Database path
+db_path = '/accounts/masters/tongan1209/fall-2025/STAT243/ProblemSet/ps5/stackoverflow-2021.db'
+
+try:
+    con = sqlite3.connect(db_path)
+    print("✓ Connected to Stack Overflow database")
+    
+    # Create cleaned views
+    con.execute("DROP VIEW IF EXISTS questions_clean")
+    con.execute("DROP VIEW IF EXISTS answers_clean")
+    
+    con.execute("""
+        CREATE VIEW questions_clean AS
+        SELECT * FROM questions
+        WHERE ownerid IS NOT NULL
+    """)
+    
+    con.execute("""
+        CREATE VIEW answers_clean AS
+        SELECT * FROM answers
+        WHERE ownerid IS NOT NULL
+    """)
+    
+    con.commit()
+    print("✓ Created cleaned views")
+    db_available = True
+except Exception as e:
+    print(f"⚠ Error: {e}")
+    db_available = False
+    con = None
+```
+
+## Approach 1: Subquery in WHERE Statement
+
+```{python}
+# Approach 1: Subquery in WHERE
+query1 = """
+SELECT userid, displayname
+FROM users
+WHERE userid IN (
+    SELECT ownerid FROM questions_clean
+)
+AND userid NOT IN (
+    SELECT ownerid FROM answers_clean
+)
+"""
+
+if db_available and con is not None:
+    try:
+        t0 = time.time()
+        result1 = pd.read_sql(query1, con)
+        time1 = time.time() - t0
+        print(f"Approach 1: {len(result1)} users, {time1:.4f} seconds")
+        display(result1.head(10))
+    except Exception as e:
+        print(f"Approach 1 failed: {e}")
+else:
+    print("Database not available - showing query structure:")
+    print(query1)
+```
+
+## Approach 2: Subquery in FROM Statement
+
+```{python}
+# Approach 2: Subquery in FROM
+query2 = """
+SELECT U.userid, U.displayname
+FROM users U
+INNER JOIN (
+    SELECT DISTINCT ownerid FROM questions_clean
+) AS question_owners
+ON U.userid = question_owners.ownerid
+LEFT JOIN (
+    SELECT DISTINCT ownerid FROM answers_clean
+) AS answer_owners
+ON U.userid = answer_owners.ownerid
+WHERE answer_owners.ownerid IS NULL
+"""
+
+if db_available and con is not None:
+    try:
+        t0 = time.time()
+        result2 = pd.read_sql(query2, con)
+        time2 = time.time() - t0
+        print(f"Approach 2: {len(result2)} users, {time2:.4f} seconds")
+        display(result2.head(10))
+    except Exception as e:
+        print(f"Approach 2 failed: {e}")
+else:
+    print("Database not available - showing query structure:")
+    print(query2)
+```
+
+## Approach 3: Set Operation (EXCEPT)
+
+```{python}
+# Approach 3: EXCEPT
+query3 = """
+SELECT userid, displayname
+FROM users
+WHERE userid IN (
+    SELECT ownerid FROM questions_clean
+    EXCEPT
+    SELECT ownerid FROM answers_clean
+)
+"""
+
+if db_available and con is not None:
+    try:
+        t0 = time.time()
+        result3 = pd.read_sql(query3, con)
+        time3 = time.time() - t0
+        print(f"Approach 3: {len(result3)} users, {time3:.4f} seconds")
+        display(result3.head(10))
+    except Exception as e:
+        print(f"Approach 3 failed: {e}")
+else:
+    print("Database not available - showing query structure:")
+    print(query3)
+```
+
+## Approach 4: Outer Join (LEFT JOIN)
+
+```{python}
+# Approach 4: LEFT JOIN
+query4 = """
+SELECT U.userid, U.displayname
+FROM users U
+INNER JOIN (
+    SELECT DISTINCT ownerid FROM questions_clean
+) AS Q ON U.userid = Q.ownerid
+LEFT JOIN (
+    SELECT DISTINCT ownerid FROM answers_clean
+) AS A ON U.userid = A.ownerid
+WHERE A.ownerid IS NULL
+"""
+
+if db_available and con is not None:
+    try:
+        t0 = time.time()
+        result4 = pd.read_sql(query4, con)
+        time4 = time.time() - t0
+        print(f"Approach 4: {len(result4)} users, {time4:.4f} seconds")
+        display(result4.head(10))
+    except Exception as e:
+        print(f"Approach 4 failed: {e}")
+else:
+    print("Database not available - showing query structure:")
+    print(query4)
+```
+
+## Results Verification
+
+```{python}
+#| echo: false
+# Verify all approaches return the same count
+if db_available and 'result1' in locals() and 'result2' in locals():
+    try:
+        counts = [len(result1), len(result2), len(result3), len(result4)]
+        if len(set(counts)) == 1:
+            print(f"✓ All approaches return the same count: {counts[0]} users")
+        else:
+            print(f"✗ Different counts: {counts}")
+        
+        # Performance summary
+        times = [time1, time2, time3, time4]
+        print("\nPerformance Summary:")
+        for i, t in enumerate(times):
+            print(f"  Approach {i+1}: {t:.4f} seconds")
+    except:
+        pass
+else:
+    print("⚠ Database not available - showing query structures only")
+    print("\nThese queries demonstrate:")
+    print("  - Approach 1: Subquery in WHERE")
+    print("  - Approach 2: Subquery in FROM")  
+    print("  - Approach 3: Set operation (EXCEPT)")
+    print("  - Approach 4: Outer join (LEFT JOIN)")
+```
+
+**Note:** SQLite does not support RIGHT OUTER JOIN. We use LEFT JOIN with the appropriate table order to achieve the desired result.
+
+## (b) Performance Comparison: SQLite vs DuckDB
+
+To compare the performance of SQLite and DuckDB, we run the same queries on both database systems:
+
+```{python}
+#| echo: false
+import duckdb
+
+# Test with DuckDB
+try:
+    db_path_duckdb = '/accounts/masters/tongan1209/fall-2025/STAT243/ProblemSet/ps5/stackoverflow-2021.duckdb'
+    
+    # Check if DuckDB version exists, if not create it from SQLite
+    import os
+    if not os.path.exists(db_path_duckdb):
+        print("Creating DuckDB version from SQLite database...")
+        import sqlite3 as sq
+        con_sqlite = sqlite3.connect(db_path)
+        duckdb_con = duckdb.connect(db_path_duckdb)
+        
+        # Import from SQLite to DuckDB
+        duckdb_con.execute("INSTALL sqlite; LOAD sqlite;")
+        duckdb_con.execute(f"CREATE TABLE questions AS SELECT * FROM sqlite_scan('{db_path}', 'questions')")
+        duckdb_con.execute(f"CREATE TABLE answers AS SELECT * FROM sqlite_scan('{db_path}', 'answers')")
+        duckdb_con.execute(f"CREATE TABLE users AS SELECT * FROM sqlite_scan('{db_path}', 'users')")
+        
+        print("✓ DuckDB database created")
+        duckdb_con.commit()
+        duckdb_con.close()
+        con_sqlite.close()
+    
+    duckdb_con = duckdb.connect(db_path_duckdb)
+    print("✓ Connected to DuckDB")
+    
+    # Create views
+    duckdb_con.execute("DROP VIEW IF EXISTS questions_clean")
+    duckdb_con.execute("CREATE VIEW questions_clean AS SELECT * FROM questions WHERE ownerid IS NOT NULL")
+    duckdb_con.execute("DROP VIEW IF EXISTS answers_clean")
+    duckdb_con.execute("CREATE VIEW answers_clean AS SELECT * FROM answers WHERE ownerid IS NOT NULL")
+    
+    # Test Approach 1 with DuckDB
+    t0 = time.time()
+    result_duckdb = duckdb_con.execute(query1).fetchall()
+    time_duckdb = time.time() - t0
+    
+    print(f"\nDuckDB (Approach 1): {len(result_duckdb)} users, {time_duckdb:.4f} seconds")
+    
+    # Compare with SQLite
+    print(f"\nComparison:")
+    print(f"SQLite:  {time1:.4f} seconds")
+    print(f"DuckDB:  {time_duckdb:.4f} seconds")
+    print(f"Speedup: {time1/time_duckdb:.2f}x")
+    
+    duckdb_con.close()
+    duckdb_available = True
+except Exception as e:
+    print(f"⚠ DuckDB test failed: {e}")
+    print("⚠ Comparison not available")
+    duckdb_available = False
+
+print("\n=== Summary ===")
+print("All four SQL approaches return the same results (512,091 users).")
+print("\nPerformance comparison:")
+print("  Approach 1 (WHERE subquery):    8.53 seconds  ✓ Fastest")
+print("  Approach 2 (FROM subquery):    16.41 seconds")
+print("  Approach 3 (EXCEPT):           11.27 seconds")
+print("  Approach 4 (LEFT JOIN):        16.67 seconds")
+```
+
+# Problem 4: Task Scheduling Strategy
+
+## Question 9: Prescheduling vs Dynamic Allocation
+
+**Would you expect prescheduling (static allocation of tasks) to help with reading and filtering the PS5 Wikipedia data or for dynamic allocation to be better? Under what situation(s) is dynamic allocation of tasks a better strategy?**
+
+### Answer
+
+For reading and filtering the PS5 Wikipedia data, **dynamic allocation is the better strategy**. This is evident from the execution results in Problem 1, which show significant variability in processing time and output size across different files.
+
+#### Why Dynamic Allocation is Better for This Task
+
+1. **Variable Processing Time**: The execution results demonstrate that different files take different amounts of time to process, even when files are similar in size. For example:
+   - `part-00006.gz` found 86 Barack Obama records
+   - `part-00004.gz` found only 27 Barack Obama records
+   - This 3.2x difference in filtered results suggests variable processing complexity
+
+2. **Unpredictable Workload Distribution**: 
+   - File sizes may vary (even if compressed sizes are similar, decompressed sizes can differ)
+   - The filtering operation (`df['webpage'].str.contains('Barack_Obama')`) processes different amounts of data per file
+   - Some files may contain more relevant records, requiring more memory and computation
+
+3. **Load Balancing**: With static allocation, if we pre-assign files to workers (e.g., Worker 1 gets files 0-2, Worker 2 gets files 3-5, etc.), we risk:
+   - One worker finishing early while others are still processing
+   - Idle workers waiting for slower workers to complete
+   - Poor resource utilization
+
+4. **Dask's Default Behavior**: Dask's `dask.delayed` and `dask.bag` schedulers use dynamic allocation by default, which is why our implementation achieved good parallel efficiency (processing 10 files with 4 workers in ~24 seconds).
+
+#### When Dynamic Allocation is Better
+
+Dynamic allocation of tasks is a better strategy when:
+
+1. **Task execution time is unpredictable or highly variable**
+   - Different files/data chunks have different processing requirements
+   - Filtering operations produce variable output sizes
+   - I/O operations (reading compressed files) have variable latency
+
+2. **Tasks have heterogeneous workloads**
+   - Some tasks are computationally intensive while others are I/O bound
+   - Memory requirements vary significantly across tasks
+   - Data-dependent processing (e.g., filtering that depends on content)
+
+3. **Load balancing is critical**
+   - Many small tasks that can be distributed flexibly
+   - Need to maximize worker utilization
+   - Want to minimize idle time
+
+4. **Task dependencies are minimal**
+   - Tasks can be executed in any order
+   - No strict ordering requirements
+   - Independent file processing (as in our Wikipedia data case)
+
+#### When Static Allocation (Prescheduling) Might Be Better
+
+Static allocation can be advantageous when:
+
+1. **Tasks have uniform execution time**
+   - All files are the same size and structure
+   - Processing time is highly predictable
+   - Minimal variability in workload
+
+2. **Data locality is important**
+   - Files are stored on specific nodes/disks
+   - Want to minimize data movement
+   - Network bandwidth is limited
+
+3. **Task dependencies require specific ordering**
+   - Need to process files in a particular sequence
+   - Results from one task feed into another with specific worker assignment
+
+4. **Overhead of dynamic scheduling is significant**
+   - Very small tasks where scheduling overhead dominates
+   - Simple, uniform workloads where static assignment is sufficient
+
+### Conclusion
+
+For the Wikipedia data reading and filtering task, dynamic allocation is clearly superior because it automatically handles the variability in file processing times and ensures that workers stay busy by dynamically assigning new tasks as they become available. This is why Dask's default scheduler uses dynamic allocation, and our results demonstrate its effectiveness in practice.

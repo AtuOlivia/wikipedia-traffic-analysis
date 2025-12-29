@@ -1,0 +1,23 @@
+# Requirements for Problem Set 5
+# Generated from ps5.qmd
+# Verified on SCF cluster - October 2025
+
+# Data manipulation and analysis
+pandas==2.2.3
+
+# Parallel computing
+dask==2025.2.0
+
+# Plotting
+matplotlib==3.10.1
+
+# Database
+# sqlite3 is built-in with Python, no installation needed
+duckdb==1.2.1
+
+# Standard library (no installation needed):
+# - os
+# - glob
+# - time
+# - datetime
+
